@@ -1,0 +1,21 @@
+# Gradle / build
+.gradle/
+.kotlin/
+build/
+app/build/
+build-release.log
+build-sim/
+*.iml
+.idea/
+local.properties
+
+# Signing secrets — never commit
+release.keystore
+*.jks
+*.keystore
+keystore.properties
+
+# APK / artifacts
+*.apk
+*.aab
+*.zip

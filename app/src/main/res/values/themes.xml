@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.WorldTour" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#070C1A</item>
+        <item name="android:statusBarColor">#070C1A</item>
+        <item name="android:navigationBarColor">#070C1A</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
