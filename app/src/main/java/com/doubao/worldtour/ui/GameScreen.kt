@@ -81,6 +81,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
@@ -106,6 +108,7 @@ import com.doubao.worldtour.game.MapRegistry
 import com.doubao.worldtour.game.MAX_HOUSES
 import com.doubao.worldtour.game.Player
 import com.doubao.worldtour.game.RENT_MULT
+import com.doubao.worldtour.game.SaleBreakdown
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlin.math.min
@@ -291,6 +294,8 @@ fun GameScreen(vm: MainViewModel, sfx: Sfx) {
                 Column(mod.safeDrawingPadding()) {
                     GameTopBar(
                         vm, st, soundOn = soundOn,
+                        canBankrupt = canBankruptNow,
+                        onBankrupt = { bankruptStep = 1; sfx.play("click", 0.4f) },
                         onToggleSound = {
                             showSound = true
                             sfx.play("click", 0.4f)
@@ -388,13 +393,16 @@ fun GameScreen(vm: MainViewModel, sfx: Sfx) {
         if (st.player(pid) != null) {
             PlayerPropertiesDialog(
                 st = st, map = map, ownerId = pid, myId = vm.myId, busy = uiBusy,
-                canBankrupt = canBankruptNow,
-                onClose = { showPropsOf = null; raiseMoneyForPurchase = false },
-                onShowDeed = { tileIdx -> showPropsOf = null; selectedTile = tileIdx },
+                onClose = {
+                    showPropsOf = null
+                    raiseMoneyForPurchase = false
+                    actionLock = false
+                },
                 onAction = { action, sound -> actAfterSound(action, sound) },
                 onAuction = { tileIdx -> showPropsOf = null; raiseMoneyForPurchase = false; auctionStartFor = tileIdx; sfx.play("click", 0.45f) },
-                onSellToPlayer = { tileIdx -> showPropsOf = null; raiseMoneyForPurchase = false; sellToPlayerFor = tileIdx; sfx.play("click", 0.45f) },
-                onBankrupt = { bankruptStep = 1 }
+                // 售玩家时保留「我的城市」弹窗（成交/取消后回到总览或详情），只在上层弹出报价窗口
+                onSellToPlayer = { tileIdx -> sellToPlayerFor = tileIdx; sfx.play("click", 0.45f) },
+                onPropose = { tileIdx -> showPropsOf = null; raiseMoneyForPurchase = false; proposeTradeFor = tileIdx; sfx.play("click", 0.45f) }
             )
         }
     }
@@ -445,15 +453,18 @@ fun GameScreen(vm: MainViewModel, sfx: Sfx) {
     }
 
     // ---------- 欠款筹钱（手动拆楼/卖地/拍卖/售玩家，60 秒未凑齐自动变现；等待回应时倒计时暂停） ----------
-    if (!st.gameOver && !animBusy && st.phase == "awaitingDebt" && pendingDebt != null &&
+    // 注意：这里不要在 animBusy 时移除组合，否则每次拆房动画都会重建弹窗、滚动位置回到顶部
+    if (!st.gameOver && st.phase == "awaitingDebt" && pendingDebt != null &&
         !(pendingDebt.debtorId != vm.myId && mustRespondTrade)) {
         DebtDialog(
-            st = st, map = map, myId = vm.myId, debt = pendingDebt, busy = actionLock,
+            st = st, map = map, myId = vm.myId, debt = pendingDebt, busy = uiBusy,
             left = debtLeft,
             waitingTrade = pendingTrade != null,
-            canSellToOther = st.players.any { it.id != vm.myId && !it.bankrupt && it.cash > 0 },
+            canSellToOther = st.players.any {
+                it.id != vm.myId && !it.bankrupt &&
+                    (it.cash > 0 || (pendingDebt.kind == "player" && pendingDebt.payeeId == it.id))
+            },
             onAction = { action, sound -> actAfterSound(action, sound) },
-            onBankrupt = { bankruptStep = 1 },
             onAuction = { idx -> auctionStartFor = idx; sfx.play("click", 0.45f) },
             onSellToPlayer = { idx -> sellToPlayerFor = idx; sfx.play("click", 0.45f) }
         )
@@ -590,6 +601,8 @@ fun GameScreen(vm: MainViewModel, sfx: Sfx) {
 @Composable
 private fun GameTopBar(
     vm: MainViewModel, st: GameState, soundOn: Boolean,
+    canBankrupt: Boolean,
+    onBankrupt: () -> Unit,
     onToggleSound: () -> Unit, onLog: () -> Unit, onRules: () -> Unit, onDebug: () -> Unit, onBack: () -> Unit
 ) {
     Row(
@@ -616,6 +629,29 @@ private fun GameTopBar(
                 onClick = onToggleSound, size = 34.dp, bg = C.Panel2,
                 tint = if (soundOn) C.Good else C.Faint, contentDescription = "音效开关"
             )
+            if (canBankrupt) {
+                // 申请破产：独立红色裂纹硬币图标，放在音效后，避免在弹窗内误触
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape)
+                        .background(Color(0x33FF6B7A))
+                        .border(1.dp, C.Bad.copy(alpha = 0.9f), CircleShape)
+                        .clickable { onBankrupt() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(Modifier.size(24.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val stroke = 1.9.dp.toPx()
+                        drawCircle(color = C.Bad, radius = w * 0.42f, style = Stroke(stroke))
+                        // 硬币上的裂纹
+                        drawLine(C.Bad, Offset(w * 0.66f, h * 0.10f), Offset(w * 0.44f, h * 0.46f), strokeWidth = stroke, cap = StrokeCap.Round)
+                        drawLine(C.Bad, Offset(w * 0.44f, h * 0.46f), Offset(w * 0.60f, h * 0.60f), strokeWidth = stroke, cap = StrokeCap.Round)
+                        drawLine(C.Bad, Offset(w * 0.60f, h * 0.60f), Offset(w * 0.46f, h * 0.92f), strokeWidth = stroke, cap = StrokeCap.Round)
+                        drawLine(C.Bad, Offset(w * 0.34f, h * 0.22f), Offset(w * 0.52f, h * 0.34f), strokeWidth = stroke, cap = StrokeCap.Round)
+                    }
+                    Text("¥", color = C.Bad, fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(top = 1.dp))
+                }
+            }
         }
     }
 }
@@ -1515,9 +1551,8 @@ private fun shortBuildBlock(br: String): String = when {
 @Composable
 private fun PlayerPropertiesDialog(
     st: GameState, map: BoardMap, ownerId: String, myId: String, busy: Boolean,
-    canBankrupt: Boolean,
-    onClose: () -> Unit, onShowDeed: (Int) -> Unit, onAction: (GameAction, String) -> Unit,
-    onAuction: (Int) -> Unit, onSellToPlayer: (Int) -> Unit, onBankrupt: () -> Unit
+    onClose: () -> Unit, onAction: (GameAction, String) -> Unit,
+    onAuction: (Int) -> Unit, onSellToPlayer: (Int) -> Unit, onPropose: (Int) -> Unit
 ) {
     val ctx = LocalContext.current
     val owner = st.player(ownerId) ?: return
@@ -1530,131 +1565,246 @@ private fun PlayerPropertiesDialog(
         if (o.owner == ownerId && map.tile(idx).type == "station") idx to o else null
     }
     val myTurn = st.currentPlayer()?.id == myId && !st.gameOver
-    // 仅自己回合、掷骰前可操作；动画结算期间（busy）按钮保留原位只置灰显示「处理中…」，不消失 → 滚动位置不回弹
+    // 仅自己回合、掷骰前可操作；动画结算期间（busy）按钮保留原位只置灰，不消失 → 滚动位置不回弹
     val operable = isMe && myTurn && st.phase == "awaitingRoll" && !busy
     // 待购买阶段现金不足：只开放拆楼 / 卖地凑钱（建楼、拍卖、求购保持置灰）
     val raisingForBuy = isMe && myTurn && st.phase == "awaitingBuy" && st.pendingPurchase != null && !busy
     val canSellNow = operable || raisingForBuy
-    val canSellToOther = st.players.any { it.id != myId && !it.bankrupt && it.cash > 0 }
+    // 欠款阶段向债主售地可抵扣欠款；只要其他玩家有现金或可抵扣欠款，就允许发起
+    val debtPayee = st.pendingDebt?.takeIf { it.debtorId == myId && it.kind == "player" }?.payeeId
+    val canSellToOther = st.players.any { it.id != myId && !it.bankrupt && (it.cash > 0 || it.id == debtPayee) }
     val buildCap = Engine.buildPerVisitOf(st)
     val landingRule = Engine.isLanding(st)
     val netWorth = runCatching { Engine.netWorth(st, owner) }.getOrDefault(cash)
     fun toast(msg: String) { Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show() }
 
+    // 弹窗内两级页面：总览（按地区分组色块）→ 点击城市/水电站进入详情；滚动状态提升到顶层，拆房/卖地/建楼后不回到顶部
+    var detailIdx by remember(ownerId) { mutableStateOf<Int?>(null) }
+    val overviewScroll = rememberScrollState()
+    val detailScroll = rememberScrollState()
+    LaunchedEffect(detailIdx) { if (detailIdx != null) detailScroll.scrollTo(0) }
+    // 卖地 / 拍卖后不再属于原主人 → 自动退回总览
+    LaunchedEffect(detailIdx, ownerId, st.seq) {
+        val idx = detailIdx
+        if (idx != null && st.owned.getOrNull(idx)?.owner != ownerId) detailIdx = null
+    }
+
     WtmDialog(onDismissRequest = onClose, maxWidth = 520.dp) {
         run {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Avatar(owner.colorIndex, owner.isAI, size = 42.dp, ring = true)
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (raisingForBuy) "我的产权证 · 凑钱买地" else if (isMe) "我的产权证" else "${owner.name} 的产权证",
-                        color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        "现金 ${formatFullMoney(cash)} · 总资产 ${formatFullMoney(netWorth)} · ${props.size} 座城市" +
-                            (if (stations.isNotEmpty()) " · ${stations.size} 座水电站" else "") +
-                            " · ${props.sumOf { it.second.houses }} 级建筑",
-                        color = C.Muted, fontSize = 11.5.sp, lineHeight = 15.sp
-                    )
+            val idx = detailIdx
+            if (idx == null) {
+                // ==================== 总览页 ====================
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(owner.colorIndex, owner.isAI, size = 42.dp, ring = true)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (raisingForBuy) "我的城市 · 凑钱买地" else if (isMe) "我的城市" else "${owner.name} 的城市",
+                            color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "现金 ${formatFullMoney(cash)} · 总资产 ${formatFullMoney(netWorth)} · ${props.size} 座城市" +
+                                (if (stations.isNotEmpty()) " · ${stations.size} 座水电站" else "") +
+                                " · ${props.sumOf { it.second.houses }} 级建筑",
+                            color = C.Muted, fontSize = 11.5.sp, lineHeight = 15.sp
+                        )
+                    }
+                    RoundIconButton(Icons.Rounded.Close, onClick = onClose, size = 36.dp, contentDescription = "关闭")
                 }
-                RoundIconButton(Icons.Rounded.Close, onClick = onClose, size = 36.dp, contentDescription = "关闭")
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                when {
-                    isMe && owner.rentShield > 0 && owner.salaryDouble -> "你身上有 ${owner.rentShield} 枚免过路费护身符 + 1 张双倍工资券：下次停在他人地产/水电站自动免付，下次经过起点工资 ×2。"
-                    isMe && owner.rentShield > 0 -> "你身上有 ${owner.rentShield} 枚免过路费护身符：下次停在他人地产/水电站时自动免除一次过路费并消耗。"
-                    isMe && owner.salaryDouble -> "你身上有 1 张双倍工资券：下次经过或停在起点时，起点工资 ×2 并消耗。"
-                    raisingForBuy -> "现金不足买地：点「拆一层」按造价 50% 回收，拆完仍不够可「卖地」按地价原价卖给银行；也可以「拍卖」（起拍价自定、别人出价）或点「售玩家」按自定要价卖给指定玩家。凑够后点底部「返回购买」回去点「买下」，不想买也可回去点「放弃」结束本回合。"
-                    Engine.isStandard(st) && operable -> "标准大富翁规则：集齐同色地区全部城市才能建楼，且同地区要均衡建造（楼层差不超过 1）；拆除也要从楼层最高的城市开始。操作后窗口不会关闭，可连续操作。"
-                    Engine.isStandard(st) && isMe && myTurn -> "标准大富翁规则：集齐同区的城市可建楼，每回合掷骰前均衡加盖一层，不可建的原因写在按钮上。"
-                    Engine.isStandard(st) -> "标准大富翁规则：集齐同色地区才能建房、同区均衡建造。${if (isMe) "" else "这是 ${owner.name} 的产权证：过路费、建筑等级都公开可查。"}"
-                    landingRule && operable -> "落地建房规则：买下那一跳不算，再次落到自己的城市时弹出「落地建房」窗口加层（买下后首次落到也能建）；掷骰前可拆楼 / 卖地 / 拍卖，建房按钮会写明能否建。"
-                    landingRule && isMe && myTurn -> "落地建房规则：只有弹出「落地建房」窗口时才能加层；其余时间可拆楼 / 卖地 / 拍卖，建房按钮会写明原因。"
-                    landingRule -> "落地建房规则：买下后再次落到此城时才能建房。${if (isMe) "" else "这是 ${owner.name} 的产权证：过路费、建筑等级都公开可查。"}"
-                    operable -> "现在可以建楼 / 拆楼 / 卖地 / 拍卖；每次建楼只升 1 级（同一城本回合最多连建 $buildCap 级），拆楼回收造价 50%，卖地给银行按地价原价回收，卖地前需先拆完建筑。"
-                    isMe && myTurn -> "在本回合掷骰前可以建楼、拆楼、卖地或拍卖。"
-                    isMe -> "轮到你的回合、且还没掷骰时才能建造、变卖或拍卖；现在可以先看看位置和过路费。未破产时任何时候都可以在下方「申请破产」。"
-                    else -> "这是 ${owner.name} 的产权证：所有地产的过路费、建筑等级都公开可查。"
-                },
-                color = if (operable || raisingForBuy) C.Good else C.Muted, fontSize = 11.5.sp, lineHeight = 16.sp
-            )
-            Spacer(Modifier.height(10.dp))
-            if (props.isEmpty() && stations.isEmpty()) {
-                Column(
-                    Modifier.fillMaxWidth().glass(radius = 16.dp, color = C.Panel2).padding(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(Icons.Rounded.Apartment, null, tint = C.Faint, modifier = Modifier.size(34.dp))
+                Spacer(Modifier.height(8.dp))
+                if (raisingForBuy) {
+                    Text(
+                        "现金不足买地：拆楼（每层回收造价 50%）、卖地（地价原价卖给银行）、拍卖或售玩家凑钱；凑够后点底部「返回购买」买下，不想买也可回去放弃。",
+                        color = C.Good, fontSize = 11.5.sp, lineHeight = 16.sp
+                    )
                     Spacer(Modifier.height(8.dp))
-                    Text(if (isMe) "你还没有城市" else "${owner.name} 还没有城市", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                } else {
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        if (Engine.isStandard(st)) "掷骰后停在无主城市并买下它，产权证就会出现在这里。标准大富翁规则：集齐同色地区全部城市后才能建造，同地区要均衡加盖。"
-                        else if (landingRule) "掷骰后停在无主城市并买下它，产权证就会出现在这里。落地建房规则：买下后再次落到自己的城市时才能加层（每次升 1 级，单次最多连建 $buildCap 级）。"
-                        else "掷骰后停在无主城市并买下它，产权证就会出现在这里。自己的任意城市都能建楼，不需要集齐整个地区。",
-                        color = C.Muted, fontSize = 12.sp, lineHeight = 17.sp, textAlign = TextAlign.Center
-                    )
                 }
-            } else {
-                Column(
-                    Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    props.forEach { (idx, o) ->
-                        val tile = map.tile(idx)
-                        val group = map.group(tile.groupId)
-                        val houseCost = group?.houseCost ?: 0
-                        Column {
-                            TitleDeedCard(st, map, idx, myId, compact = true, modifier = Modifier.clickable { onShowDeed(idx) })
-                            if (isMe) {
-                                Spacer(Modifier.height(6.dp))
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    // 凑钱买地时不能建楼，隐藏建楼按钮给拆楼 / 拍卖 / 售玩家留空间；其余时候建楼按钮常驻
-                                    if (!raisingForBuy) {
-                                        // 建楼按钮：常驻，不可建时原地置灰并写明短原因，点一下弹完整原因
-                                        val buildText: String
-                                        var buildEnabled = false
-                                        var buildHint: String? = null
-                                        val blockReason = if (o.houses < MAX_HOUSES && operable) Engine.buildBlockReason(st, owner, idx) else null
-                                        when {
-                                            busy -> buildText = "处理中…"
-                                            o.houses >= MAX_HOUSES -> {
-                                                buildText = "已达上限"
-                                                buildHint = "已满 5 级地标酒店"
-                                            }
-                                            !myTurn -> buildText = "暂不可建 · 未轮到你"
-                                            st.phase != "awaitingRoll" -> buildText = when (st.phase) {
-                                                "awaitingBuy" -> "请先决定购买"
-                                                "auction" -> "拍卖进行中"
-                                                "awaitingDebt" -> "请先凑钱"
-                                                else -> "暂不可建"
-                                            }
-                                            blockReason != null -> {
-                                                buildText = shortBuildBlock(blockReason)
-                                                buildHint = blockReason
-                                            }
-                                            cash < houseCost -> {
-                                                buildText = "现金不足"
-                                                buildHint = "现金不足，建造需要 ¥$houseCost"
-                                            }
-                                            else -> {
-                                                buildText = "建楼 ¥$houseCost"
-                                                buildEnabled = true
-                                            }
-                                        }
-                                        SmallAction(
-                                            buildText, if (buildEnabled) C.GoldBright else C.Faint, enabled = buildEnabled, modifier = Modifier.weight(1f),
-                                            onClick = { onAction(GameAction("build", playerId = myId, tile = idx), "build") },
-                                            onDisabledClick = buildHint?.let { h -> { toast(h) } }
-                                        )
+                if (props.isEmpty() && stations.isEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().glass(radius = 16.dp, color = C.Panel2).padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(Icons.Rounded.Apartment, null, tint = C.Faint, modifier = Modifier.size(34.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text(if (isMe) "你还没有城市" else "${owner.name} 还没有城市", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "掷骰后停在无主城市并买下，它就会出现在这里。",
+                            color = C.Muted, fontSize = 12.sp, lineHeight = 17.sp, textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    // 城市多时用紧凑三列；城市较少时用两列（与总览效果图一致，长地名也更容易读）
+                    val overviewCols = if (props.size + stations.size >= 10) 3 else 2
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(overviewScroll),
+                        verticalArrangement = Arrangement.spacedBy(13.dp)
+                    ) {
+                        // 按地区分组：同一地区城市紧挨着排在一起
+                        val knownGroupIds = map.groups.map { it.id }.toSet()
+                        map.groups.forEach { g ->
+                            val list = props.filter { map.tile(it.first).groupId == g.id }
+                            if (list.isNotEmpty()) {
+                                val gColor = Color(g.colorArgb)
+                                Column(Modifier.fillMaxWidth()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.width(4.dp).height(15.dp).clip(RoundedCornerShape(2.dp)).background(gColor))
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(g.name, color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.weight(1f))
+                                        Text("${list.size} 座城市", color = C.Faint, fontSize = 10.5.sp)
                                     }
-                                    // 拆一层 / 卖地：常驻
-                                    val sellBlock = if (o.houses > 0 && canSellNow) Engine.sellBlockReason(st, owner, idx) else null
+                                    Spacer(Modifier.height(7.dp))
+                                    list.chunked(overviewCols).forEach { row ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                            row.forEach { (cityIdx, o) ->
+                                                CityOverviewTile(
+                                                    st = st, map = map, tileIdx = cityIdx, houses = o.houses,
+                                                    regionColor = gColor, modifier = Modifier.weight(1f),
+                                                    onClick = { detailIdx = cityIdx }
+                                                )
+                                            }
+                                            repeat(overviewCols - row.size) { Spacer(Modifier.weight(1f)) }
+                                        }
+                                        Spacer(Modifier.height(7.dp))
+                                    }
+                                }
+                            }
+                        }
+                        // 不在任何分组里的城市（理论上不会出现，兜底展示）
+                        val orphan = props.filter { map.tile(it.first).groupId !in knownGroupIds }
+                        if (orphan.isNotEmpty()) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text("其他城市", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(7.dp))
+                                orphan.chunked(overviewCols).forEach { row ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                        row.forEach { (cityIdx, o) ->
+                                            CityOverviewTile(
+                                                st = st, map = map, tileIdx = cityIdx, houses = o.houses,
+                                                regionColor = C.Gold, modifier = Modifier.weight(1f),
+                                                onClick = { detailIdx = cityIdx }
+                                            )
+                                        }
+                                        repeat(overviewCols - row.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                    Spacer(Modifier.height(7.dp))
+                                }
+                            }
+                        }
+                        if (stations.isNotEmpty()) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.width(4.dp).height(15.dp).clip(RoundedCornerShape(2.dp)).background(C.Gold))
+                                    Spacer(Modifier.width(7.dp))
+                                    Text("水电站", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.weight(1f))
+                                    Text("${stations.size} 座", color = C.Faint, fontSize = 10.5.sp)
+                                }
+                                Spacer(Modifier.height(7.dp))
+                                stations.chunked(overviewCols).forEach { row ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                        row.forEach { (stIdx, _) ->
+                                            StationOverviewTile(
+                                                tileName = map.tile(stIdx).name,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = { detailIdx = stIdx }
+                                            )
+                                        }
+                                        repeat(overviewCols - row.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                    Spacer(Modifier.height(7.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                GoldButton(
+                    if (raisingForBuy) "返回购买" else "完成",
+                    icon = if (raisingForBuy) null else Icons.Rounded.Check, onClick = onClose,
+                    modifier = Modifier.fillMaxWidth(), height = 46.dp, fontSize = 14.sp
+                )
+            } else {
+                // ==================== 城市 / 水电站详情页（同一弹窗内二级页） ====================
+                val t = map.tile(idx)
+                val g = map.group(t.groupId)
+                val gColor = g?.let { Color(it.colorArgb) } ?: C.Gold
+                val owned = st.owned.getOrNull(idx)
+                val houses = owned?.houses ?: 0
+                val houseCost = g?.houseCost ?: 0
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, onClick = { detailIdx = null }, size = 36.dp, bg = C.Panel2, tint = C.Text, contentDescription = "返回总览")
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (t.type == "station") "水电站 HYDRO STATION" else g?.name ?: "城市",
+                            color = C.GoldBright, fontSize = 11.5.sp, fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(t.name, color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    RoundIconButton(Icons.Rounded.Close, onClick = onClose, size = 36.dp, contentDescription = "关闭")
+                }
+                Spacer(Modifier.height(8.dp))
+                if (raisingForBuy) {
+                    Text(
+                        "现金不足买地：拆楼、卖地、拍卖或售玩家凑钱，凑够后点底部「返回购买」。",
+                        color = C.Good, fontSize = 11.5.sp, lineHeight = 16.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(detailScroll),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (t.type == "property") {
+                        TitleDeedCard(st, map, idx, myId, compact = true)
+                        if (isMe) {
+                            // 建楼按钮（凑钱买地时隐藏，给拆楼 / 卖地 / 拍卖 / 售玩家留空间）
+                            if (!raisingForBuy) {
+                                val buildText: String
+                                var buildEnabled = false
+                                var buildHint: String? = null
+                                val blockReason = if (houses < MAX_HOUSES && operable) Engine.buildBlockReason(st, owner, idx) else null
+                                when {
+                                    busy -> buildText = "处理中…"
+                                    houses >= MAX_HOUSES -> {
+                                        buildText = "已达上限"
+                                        buildHint = "已满 5 级地标酒店"
+                                    }
+                                    !myTurn -> buildText = "暂不可建 · 未轮到你"
+                                    st.phase != "awaitingRoll" -> buildText = when (st.phase) {
+                                        "awaitingBuy" -> "请先决定购买"
+                                        "auction" -> "拍卖进行中"
+                                        "awaitingDebt" -> "请先凑钱"
+                                        else -> "暂不可建"
+                                    }
+                                    blockReason != null -> {
+                                        buildText = shortBuildBlock(blockReason)
+                                        buildHint = blockReason
+                                    }
+                                    cash < houseCost -> {
+                                        buildText = "现金不足"
+                                        buildHint = "现金不足，建造需要 ¥$houseCost"
+                                    }
+                                    else -> {
+                                        buildText = "建楼 +1 · ¥$houseCost"
+                                        buildEnabled = true
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    SmallAction(
+                                        buildText, if (buildEnabled) C.GoldBright else C.Faint, enabled = buildEnabled, modifier = Modifier.weight(1f),
+                                        onClick = { onAction(GameAction("build", playerId = myId, tile = idx), "build") },
+                                        onDisabledClick = buildHint?.let { h -> { toast(h) } }
+                                    )
+                                    val sellBlock = if (houses > 0 && canSellNow) Engine.sellBlockReason(st, owner, idx) else null
                                     val sellText = when {
                                         busy -> "处理中…"
-                                        o.houses <= 0 -> "卖地 +¥${tile.price}"
+                                        houses <= 0 -> "卖地 +¥${t.price}"
                                         sellBlock != null -> "需先拆高楼"
                                         else -> "拆一层 +¥${houseCost / 2}"
                                     }
@@ -1670,99 +1820,212 @@ private fun PlayerPropertiesDialog(
                                     SmallAction(
                                         sellText, C.Text, enabled = sellEnabled, modifier = Modifier.weight(1f),
                                         onClick = {
-                                            if (o.houses > 0) onAction(GameAction("sellBuilding", playerId = myId, tile = idx), "sell")
+                                            if (houses > 0) onAction(GameAction("sellBuilding", playerId = myId, tile = idx), "sell")
                                             else onAction(GameAction("sellProperty", playerId = myId, tile = idx), "sell")
                                         },
                                         onDisabledClick = sellHint?.let { h -> { toast(h) } }
                                     )
-                                    // 拍卖：常驻（凑钱买地时也可选择拍卖）
-                                    val auctionEnabled = operable || raisingForBuy
-                                    val auctionHint: String? = when {
-                                        auctionEnabled || busy || !myTurn -> null
-                                        st.phase != "awaitingRoll" -> "掷骰前才能拍卖"
-                                        else -> null
-                                    }
+                                }
+                            } else {
+                                val sellBlock = if (houses > 0 && canSellNow) Engine.sellBlockReason(st, owner, idx) else null
+                                val sellText = when {
+                                    busy -> "处理中…"
+                                    houses <= 0 -> "卖地 +¥${t.price}"
+                                    sellBlock != null -> "需先拆高楼"
+                                    else -> "拆一层 +¥${houseCost / 2}"
+                                }
+                                val sellEnabled = canSellNow && sellBlock == null
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     SmallAction(
-                                        "拍卖", C.GoldBright, enabled = auctionEnabled, modifier = Modifier.weight(0.8f),
-                                        onClick = { onAuction(idx) },
-                                        onDisabledClick = auctionHint?.let { h -> { toast(h) } }
+                                        sellText, C.Text, enabled = sellEnabled, modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            if (houses > 0) onAction(GameAction("sellBuilding", playerId = myId, tile = idx), "sell")
+                                            else onAction(GameAction("sellProperty", playerId = myId, tile = idx), "sell")
+                                        },
+                                        onDisabledClick = if (!busy && sellBlock != null) ({ toast(sellBlock) }) else null
                                     )
-                                    if (raisingForBuy) {
-                                        // 凑钱买地：除拍卖外，还可按自定要价卖给指定玩家
-                                        SmallAction(
-                                            "售玩家", C.Info, enabled = !busy && canSellToOther, modifier = Modifier.weight(0.95f),
-                                            onClick = { onSellToPlayer(idx) },
-                                            onDisabledClick = if (!busy && !canSellToOther) ({ toast("没有其他可交易的玩家") }) else null
-                                        )
-                                    }
                                 }
                             }
+                            Spacer(Modifier.height(2.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val auctionEnabled = operable || raisingForBuy
+                                val auctionHint: String? = when {
+                                    auctionEnabled || busy || !myTurn -> null
+                                    st.phase != "awaitingRoll" -> "掷骰前才能拍卖"
+                                    else -> null
+                                }
+                                SmallAction(
+                                    "拍卖", C.GoldBright, enabled = auctionEnabled, modifier = Modifier.weight(1f),
+                                    onClick = { onAuction(idx) },
+                                    onDisabledClick = auctionHint?.let { h -> { toast(h) } }
+                                )
+                                if (raisingForBuy) {
+                                    SmallAction(
+                                        "售玩家", C.Info, enabled = !busy && canSellToOther, modifier = Modifier.weight(1f),
+                                        onClick = { onSellToPlayer(idx) },
+                                        onDisabledClick = if (!busy && !canSellToOther) ({ toast("没有其他可交易的玩家") }) else null
+                                    )
+                                }
+                            }
+                        } else if (owner != null && !owner.bankrupt) {
+                            // 其他玩家的城市：只读，保留求购
+                            val canAskBuy = operable && cash > 0
+                            val askHint: String? = when {
+                                canAskBuy || busy -> null
+                                !myTurn -> "轮到你时才能求购"
+                                st.phase != "awaitingRoll" -> "掷骰前才能求购"
+                                else -> "现金不足，无法出价"
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            SmallAction(
+                                "向 ${owner.name} 求购（自定出价）", C.Info, enabled = canAskBuy, modifier = Modifier.fillMaxWidth(),
+                                onClick = { onPropose(idx) },
+                                onDisabledClick = askHint?.let { h -> { toast(h) } }
+                            )
                         }
-                    }
-                    if (stations.isNotEmpty()) {
-                        Column(Modifier.fillMaxWidth().glass(radius = 14.dp, color = C.Panel2).padding(10.dp)) {
-                            Text("水电站（不可建房 · 过路费由付款方投骰决定）", color = C.GoldBright, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(6.dp))
-                            val multPct = Engine.stationMultPct(st, ownerId)
-                            stations.forEach { (idx, _) ->
-                                val t = map.tile(idx)
-                                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(t.name, color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                        Text("每点 ¥${t.baseRent} × 系数 ${"%.2f".format(multPct / 100.0)} · 7 点约 ¥${Engine.computeStationRent(st, idx, 7)}", color = C.Muted, fontSize = 10.5.sp)
-                                    }
-                                    if (isMe) {
-                                        Spacer(Modifier.height(5.dp))
-                                        val stHint: String? = when {
-                                            operable || raisingForBuy || busy || !myTurn -> null
-                                            st.phase == "awaitingBuy" -> "请先决定是否购买"
-                                            st.phase != "awaitingRoll" -> "掷骰前才能卖地 / 拍卖"
-                                            else -> null
-                                        }
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            SmallAction(
-                                                if (busy) "处理中…" else "卖地 +¥${t.price}", C.Muted,
-                                                enabled = operable || raisingForBuy, modifier = Modifier.weight(1f),
-                                                onClick = { onAction(GameAction("sellProperty", playerId = myId, tile = idx), "sell") },
-                                                onDisabledClick = stHint?.let { h -> { toast(h) } }
-                                            )
-                                            SmallAction(
-                                                "拍卖", C.GoldBright, enabled = operable || raisingForBuy, modifier = Modifier.weight(1f),
-                                                onClick = { onAuction(idx) },
-                                                onDisabledClick = stHint?.let { h -> { toast(h) } }
-                                            )
-                                            if (raisingForBuy) {
-                                                SmallAction(
-                                                    "售玩家", C.Info, enabled = !busy && canSellToOther, modifier = Modifier.weight(1f),
-                                                    onClick = { onSellToPlayer(idx) },
-                                                    onDisabledClick = if (!busy && !canSellToOther) ({ toast("没有其他可交易的玩家") }) else null
-                                                )
-                                            }
-                                        }
-                                    }
+                    } else {
+                        // 水电站详情
+                        val stationCount = map.tiles.count { it.type == "station" && st.owned.getOrNull(it.index)?.owner == ownerId }
+                        val multPct = Engine.stationMultPct(st, ownerId)
+                        val avg7 = Engine.computeStationRent(st, idx, 7)
+                        Column(Modifier.fillMaxWidth().glass(radius = 16.dp, color = C.Panel2).padding(14.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                StatBox("地价", formatFullMoney(t.price), C.GoldBright, Modifier.weight(1f))
+                                StatBox("每点过路费", "¥${t.baseRent}", C.Text, Modifier.weight(1f))
+                                StatBox("7 点约", formatFullMoney(avg7), C.Bad, Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "持有 $stationCount 座，过路费系数 ×${"%.2f".format(multPct / 100.0)}；停在上面时由付款方投骰决定点数，过路费 = 每点 ¥${t.baseRent} × 点数 × 系数。",
+                                color = C.Muted, fontSize = 11.5.sp, lineHeight = 16.sp
+                            )
+                        }
+                        if (isMe) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val stEnabled = operable || raisingForBuy
+                                val stHint: String? = when {
+                                    stEnabled || busy -> null
+                                    !myTurn -> "轮到你时才能操作"
+                                    st.phase == "awaitingBuy" -> "请先决定是否购买"
+                                    st.phase != "awaitingRoll" -> "掷骰前才能操作"
+                                    else -> null
+                                }
+                                SmallAction(
+                                    if (busy) "处理中…" else "卖地 +¥${t.price}", C.Muted, enabled = stEnabled, modifier = Modifier.weight(1f),
+                                    onClick = { onAction(GameAction("sellProperty", playerId = myId, tile = idx), "sell") },
+                                    onDisabledClick = stHint?.let { h -> { toast(h) } }
+                                )
+                                SmallAction(
+                                    "拍卖", C.GoldBright, enabled = stEnabled, modifier = Modifier.weight(1f),
+                                    onClick = { onAuction(idx) },
+                                    onDisabledClick = stHint?.let { h -> { toast(h) } }
+                                )
+                                if (raisingForBuy) {
+                                    SmallAction(
+                                        "售玩家", C.Info, enabled = !busy && canSellToOther, modifier = Modifier.weight(1f),
+                                        onClick = { onSellToPlayer(idx) },
+                                        onDisabledClick = if (!busy && !canSellToOther) ({ toast("没有其他可交易的玩家") }) else null
+                                    )
                                 }
                             }
+                        } else if (owner != null && !owner.bankrupt) {
+                            val canAskBuy = operable && cash > 0
+                            SmallAction(
+                                "向 ${owner.name} 求购（自定出价）", C.Info, enabled = canAskBuy, modifier = Modifier.fillMaxWidth(),
+                                onClick = { onPropose(idx) },
+                                onDisabledClick = if (!canAskBuy && !busy) ({ toast(if (!myTurn) "轮到你时才能求购" else if (st.phase != "awaitingRoll") "掷骰前才能求购" else "现金不足，无法出价") }) else null
+                            )
                         }
                     }
                 }
-            }
-            Spacer(Modifier.height(12.dp))
-            GoldButton(
-                if (raisingForBuy) "返回购买" else "完成",
-                icon = if (raisingForBuy) null else Icons.Rounded.Check, onClick = onClose,
-                modifier = Modifier.fillMaxWidth(), height = 46.dp, fontSize = 14.sp
-            )
-            if (isMe && canBankrupt) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "申请破产…",
-                    color = C.Bad.copy(alpha = 0.92f),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().clickable { onBankrupt() }.padding(vertical = 8.dp)
+                Spacer(Modifier.height(12.dp))
+                GoldButton(
+                    if (raisingForBuy) "返回购买" else "完成",
+                    icon = if (raisingForBuy) null else Icons.Rounded.Check, onClick = onClose,
+                    modifier = Modifier.fillMaxWidth(), height = 46.dp, fontSize = 14.sp
                 )
-                Text("任何时候都可以申请破产（会二次确认，防止误触）", color = C.Faint, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+private fun mixColor(base: Color, tint: Color, amount: Float): Color {
+    val a = amount.coerceIn(0f, 1f)
+    return Color(
+        red = base.red * (1f - a) + tint.red * a,
+        green = base.green * (1f - a) + tint.green * a,
+        blue = base.blue * (1f - a) + tint.blue * a,
+        alpha = 1f
+    )
+}
+
+/** 总览页城市色块：地区色带 + 城市名 + 当前建楼等级 + 当前过路费（同一地区颜色一致）。 */
+@Composable
+private fun CityOverviewTile(
+    st: GameState, map: BoardMap, tileIdx: Int, houses: Int, regionColor: Color,
+    modifier: Modifier = Modifier, onClick: () -> Unit
+) {
+    val tile = map.tile(tileIdx)
+    val rent = runCatching { Engine.computeRent(st, tileIdx) }.getOrDefault(tile.baseRent)
+    Column(
+        modifier.height(74.dp).clip(RoundedCornerShape(11.dp))
+            .background(mixColor(C.Panel2, regionColor, 0.10f))
+            .border(1.dp, regionColor.copy(alpha = 0.42f), RoundedCornerShape(11.dp))
+            .clickable { onClick() }
+    ) {
+        Box(Modifier.fillMaxWidth().height(6.dp).background(regionColor))
+        Column(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 7.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                tile.name, color = C.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(5.dp)).background(regionColor.copy(alpha = 0.24f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        if (houses >= MAX_HOUSES) "5级" else "${houses}级",
+                        color = if (houses > 0) C.GoldBright else C.Muted, fontSize = 9.sp, fontWeight = FontWeight.Black
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "过路费 ${formatMoney(rent)}",
+                    color = if (houses > 0) C.GoldBright else C.Muted,
+                    fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StationOverviewTile(tileName: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.height(74.dp).clip(RoundedCornerShape(11.dp))
+            .background(mixColor(C.Panel2, C.Gold, 0.08f))
+            .border(1.dp, C.Gold.copy(alpha = 0.42f), RoundedCornerShape(11.dp))
+            .clickable { onClick() }
+    ) {
+        Box(Modifier.fillMaxWidth().height(6.dp).background(C.Gold))
+        Column(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 7.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(tileName, color = C.Text, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(5.dp)).background(C.Gold.copy(alpha = 0.22f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text("水电站", color = C.GoldBright, fontSize = 9.sp, fontWeight = FontWeight.Black)
+                }
+                Spacer(Modifier.width(4.dp))
+                Text("过路费 掷骰决定", color = C.Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1791,6 +2054,12 @@ private fun LandingBuildDialog(
     val capReached = !atMax && used >= cap
     val poor = cash < houseCost
     val canBuild = !busy && !atMax && !capReached && !poor
+    val currentRent = Engine.computeRentAt(st, tileIdx, houses)
+    val afterHouses = min(MAX_HOUSES, houses + 1)
+    val afterRent = Engine.computeRentAt(st, tileIdx, afterHouses)
+    val groupTiles = map.groupTiles[tile.groupId] ?: emptyList()
+    val ownsAllGroup = groupTiles.isNotEmpty() && groupTiles.all { st.owned.getOrNull(it)?.owner == myId }
+    val hasGroupBonus = ownsAllGroup && st.settings.regionBonus && (st.settings.buildRule != "standard" || afterHouses <= 0)
 
     WtmDialog(onDismissRequest = {}) {
         Column(Modifier.fillMaxWidth()) {
@@ -1812,6 +2081,42 @@ private fun LandingBuildDialog(
                         Box(
                             Modifier.weight(1f).height(7.dp).clip(RoundedCornerShape(4.dp))
                                 .background(if (lv <= houses) C.GoldBright else Color(0xFF33436B))
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                // 建房后可收过路费（只在落地建房窗口展示，方便决定这次要不要加盖）
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .background(Color(0x33152A4A)).border(1.dp, C.Gold.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Apartment, null, tint = C.GoldBright, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (atMax) "当前过路费" else "建房后可收过路费", color = C.GoldBright, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        if (hasGroupBonus) Pill("集齐 ×2", C.Chip, C.Good, 10.sp)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            formatFullMoney(if (atMax) currentRent else afterRent),
+                            color = C.GoldBright, fontSize = 24.sp, fontWeight = FontWeight.Black
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            if (atMax) "已达 5 级地标酒店 · 当前 $houses 级"
+                            else "当前 $houses 级 ${formatFullMoney(currentRent)} → 建房后 $afterHouses 级",
+                            color = C.Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(bottom = 3.dp)
+                        )
+                    }
+                    if (!atMax) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "每加一层都会提高这块地的过路费；升到 $afterHouses 级后，对手落到这里就要付 ${formatFullMoney(afterRent)}。",
+                            color = C.Faint, fontSize = 10.5.sp, lineHeight = 14.sp
                         )
                     }
                 }
@@ -2637,9 +2942,24 @@ private fun SaleProposeDialog(
     val buyer = st.player(buyerId)
     val def = remember(tileIdx) { runCatching { Engine.defaultTradePrice(st, tileIdx) }.getOrDefault(tile.price) }
     val step = remember(tileIdx) { ((tile.price / 10) / 10 * 10).coerceAtLeast(10) }
-    val maxPrice = remember(tileIdx) { (maxOf(tile.price * 10, def * 3) / step + 1) * step }
-    var price by remember(tileIdx) { mutableIntStateOf(def.coerceIn(step, maxPrice)) }
+    val maxInput = 9_999_999
+    var price by remember(tileIdx) { mutableIntStateOf(def.coerceAtLeast(step)) }
     val refund = houses * (houseCost / 2)
+    fun debtOffsetFor(pl: Player): Int {
+        val d = st.pendingDebt
+        return if (st.phase == "awaitingDebt" && d != null && d.debtorId == myId && d.kind == "player" && d.payeeId == pl.id) d.amount else 0
+    }
+    val split = if (buyer != null) Engine.saleBreakdown(st, myId, buyer.id, price) else SaleBreakdown(price, 0, price, 0, false)
+    val buyerOffsets = if (buyer != null) debtOffsetFor(buyer) else 0
+    val maxAffordable = (buyer?.cash ?: 0) + buyerOffsets
+    val canAfford = buyer != null && split.cash <= buyer.cash
+    val sellEnabled = buyer != null && price >= step && canAfford
+    val errHint: String? = when {
+        buyer == null -> null
+        price < step -> "要价最低 ${formatFullMoney(step)}"
+        !canAfford -> if (buyerOffsets > 0) "买家最多可出 ${formatFullMoney(maxAffordable)}（现金 ${formatFullMoney(buyer.cash)} + 可抵扣欠款 ${formatFullMoney(buyerOffsets)}），请降价或换人" else "买家现金 ${formatFullMoney(buyer.cash)}，付不起 ${formatFullMoney(price)}，请降价或换人"
+        else -> null
+    }
 
     WtmDialog(onDismissRequest = onCancel) {
         Text("向其他玩家出售地产", color = C.GoldBright, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -2664,7 +2984,9 @@ private fun SaleProposeDialog(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 candidates.forEach { pl ->
                     val sel = pl.id == buyerId
-                    val afford = pl.cash >= price
+                    val offset = debtOffsetFor(pl)
+                    val cap = pl.cash + offset
+                    val afford = price <= cap
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                             .background(if (sel) Color(0x332F7BFF) else C.Panel2)
@@ -2675,35 +2997,93 @@ private fun SaleProposeDialog(
                     ) {
                         Avatar(pl.colorIndex, pl.isAI, size = 24.dp)
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            pl.name + if (pl.isAI) " · 电脑" else "",
-                            color = C.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            if (afford) "现金 ${formatFullMoney(pl.cash)}" else "现金不足 ¥${formatFullMoney(pl.cash)}",
-                            color = if (afford) C.Muted else C.Bad, fontSize = 11.sp
-                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                pl.name + if (pl.isAI) " · 电脑" else "",
+                                color = C.Text, fontSize = 12.5.sp, fontWeight = FontWeight.Bold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            if (offset > 0) {
+                                Text(
+                                    "现金 ${formatFullMoney(pl.cash)} + 可抵扣欠款 ${formatFullMoney(offset)} = 最多可出 ${formatFullMoney(cap)}",
+                                    color = C.Info, fontSize = 10.sp, lineHeight = 14.sp
+                                )
+                            }
+                        }
+                        if (offset <= 0) {
+                            Text(
+                                if (afford) "现金 ${formatFullMoney(pl.cash)}" else "现金不足 ${formatFullMoney(pl.cash)}",
+                                color = if (afford) C.Muted else C.Bad, fontSize = 11.sp
+                            )
+                        } else if (!afford) {
+                            Text("最多可出 ${formatFullMoney(cap)}", color = C.Bad, fontSize = 10.5.sp)
+                        }
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
-            PriceStepper(price, step, maxPrice, step, "你的要价", { price = it })
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "对方同意后成交：买家付 ¥price 给你；该地先自动拆完 $houses 层建筑（按造价 50% 返给你 ¥refund），再作为净地过户。拒绝或 60 秒未回应则作罢。" +
-                    if (buyer != null && buyer.cash < price) " 当前所选买家现金不足，请降价或换人。" else "",
-                color = C.Faint, fontSize = 11.sp, lineHeight = 15.sp
+            // 金额可直接手动输入任意整数，也可用两侧 ± 微调
+            IntInput(
+                value = price, onChange = { price = it },
+                min = 1, max = maxInput, step = step,
+                prefix = "¥", contentDescription = "你的要价",
+                hint = "可直接输入任意整数，或点两侧 ± 调整（每次 ±${formatFullMoney(step)}）"
             )
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallAction(
+                    "参考价 ${formatFullMoney(def)}", C.Muted, enabled = true, modifier = Modifier.weight(1f),
+                    onClick = { price = def.coerceAtLeast(step) }
+                )
+                if (buyer != null) {
+                    SmallAction(
+                        "买家最多可出 ${formatFullMoney(maxAffordable)}", C.GoldBright,
+                        enabled = maxAffordable >= step, modifier = Modifier.weight(1.25f),
+                        onClick = { price = maxAffordable }
+                    )
+                }
+            }
+            Spacer(Modifier.height(9.dp))
+            if (split.offset > 0) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(Color(0x33152A4A))
+                        .border(1.dp, C.Info.copy(alpha = 0.45f), RoundedCornerShape(13.dp)).padding(10.dp)
+                ) {
+                    Text("成交价优先抵扣欠款", color = C.Info, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        StatBox("成交价", formatFullMoney(price), C.Text, Modifier.weight(1f))
+                        StatBox("抵扣欠款", formatFullMoney(split.offset), C.Info, Modifier.weight(1f))
+                        StatBox("买家现金", formatFullMoney(split.cash), if (canAfford) C.Good else C.Bad, Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "先抵扣 ${buyer?.name ?: "买家"} 的欠款 ${formatFullMoney(split.offset)}，剩余 ${formatFullMoney(split.cash)} 由买家现金支付；成交后你还欠 ${buyer?.name ?: "买家"} ${formatFullMoney(split.remainingDebt)}。",
+                        color = C.Muted, fontSize = 11.sp, lineHeight = 15.sp
+                    )
+                }
+            }
+            if (errHint != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(errHint, color = C.Bad, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, lineHeight = 15.sp)
+            } else {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "对方同意后成交：买家付现金 ${formatFullMoney(split.cash)} 给你" +
+                        (if (split.offset > 0) "，并抵扣欠款 ${formatFullMoney(split.offset)}" else "") +
+                        "；该地先自动拆完 $houses 层建筑（按造价 50% 返给你 ${formatFullMoney(refund)}），再作为净地过户。拒绝或 60 秒未回应则作罢。",
+                    color = C.Faint, fontSize = 11.sp, lineHeight = 15.sp
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassButton("取消", onClick = onCancel, modifier = Modifier.weight(1f), height = 48.dp, fontSize = 14.sp, tint = C.Muted)
             GoldButton(
-                "出售 · 要价 ${formatFullMoney(price)}",
+                if (split.offset > 0) "出售 · 现金 ${formatFullMoney(split.cash)} + 抵扣 ${formatFullMoney(split.offset)}" else "出售 · 要价 ${formatFullMoney(price)}",
                 onClick = { buyerId?.let { onConfirm(it, price) } },
-                enabled = buyer != null && buyer.cash >= price && price >= step,
-                modifier = Modifier.weight(1.45f), height = 48.dp, fontSize = 13.5.sp
+                enabled = sellEnabled,
+                modifier = Modifier.weight(1.5f), height = 48.dp, fontSize = 12.5.sp
             )
         }
     }
@@ -2722,6 +3102,9 @@ private fun TradeOfferDialog(
     val houses = st.owned.getOrNull(offer.tile)?.houses ?: 0
     val group = map.group(tile.groupId)
     val refund = houses * ((group?.houseCost ?: 0) / 2)
+    val split = if (bySeller && buyer != null && seller != null) Engine.saleBreakdown(st, seller.id, buyer.id, offer.price)
+    else SaleBreakdown(offer.price, 0, offer.price, 0, false)
+    val buyerCanPay = buyer != null && buyer.cash >= split.cash
     var left by remember(offer) { mutableIntStateOf(60) }
     LaunchedEffect(offer) {
         while (left > 0) { delay(1000); left -= 1 }
@@ -2744,16 +3127,30 @@ private fun TradeOfferDialog(
                     StatBox("默认参考价", formatFullMoney(Engine.defaultTradePrice(st, offer.tile)), C.Muted, Modifier.weight(1f))
                 }
             }
+            if (split.offset > 0) {
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    StatBox("抵扣欠款", formatFullMoney(split.offset), C.Info, Modifier.weight(1f))
+                    StatBox("现金支付", formatFullMoney(split.cash), if (buyerCanPay) C.Good else C.Bad, Modifier.weight(1f))
+                    StatBox("成交后欠款", formatFullMoney(split.remainingDebt), C.Text, Modifier.weight(1f))
+                }
+            }
             Spacer(Modifier.height(9.dp))
             Text(
                 when {
-                    bySeller && houses > 0 -> "同意后：你支付 ${formatFullMoney(offer.price)} 给 ${seller?.name ?: "卖家"}；该地先自动拆完 $houses 层建筑（按造价 50% 返还卖家 ¥$refund），再作为净地过户给你。"
+                    bySeller && split.offset > 0 -> "成交价 ${formatFullMoney(offer.price)} 优先抵扣 ${seller?.name ?: "卖家"} 欠你的 ${formatFullMoney(split.offset)}，剩余 ${formatFullMoney(split.cash)} 由你现金支付（现有 ${formatFullMoney(buyer?.cash ?: 0)}）。" +
+                        (if (houses > 0) "该地先自动拆完 $houses 层建筑（按造价 50% 返还卖家 ${formatFullMoney(refund)}），再作为净地过户给你。" else "成交后地产立即过户为净地归你。")
+                    bySeller && houses > 0 -> "同意后：你支付 ${formatFullMoney(offer.price)} 给 ${seller?.name ?: "卖家"}；该地先自动拆完 $houses 层建筑（按造价 50% 返还卖家 ${formatFullMoney(refund)}），再作为净地过户给你。"
                     bySeller -> "同意后：你支付 ${formatFullMoney(offer.price)} 给 ${seller?.name ?: "卖家"}，地产立即过户为净地归你。"
-                    houses > 0 -> "同意后：先自动拆完该地 $houses 层建筑（按造价 50% 返给你 ¥$refund），再完成交易，地产变为净地归买家。"
+                    houses > 0 -> "同意后：先自动拆完该地 $houses 层建筑（按造价 50% 返给你 ${formatFullMoney(refund)}），再完成交易，地产变为净地归买家。"
                     else -> "同意后：买家立即支付 ${formatFullMoney(offer.price)} 给你，地产过户为净地。"
                 },
                 color = C.Muted, fontSize = 11.5.sp, lineHeight = 16.sp
             )
+            if (bySeller && !buyerCanPay) {
+                Spacer(Modifier.height(6.dp))
+                Text("你的现金不足，无法支付这笔交易的现金部分，只能拒绝。", color = C.Bad, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
         }
         Spacer(Modifier.height(8.dp))
         Text("剩余 ${left} 秒未回应视为拒绝", color = if (left <= 10) C.Bad else C.Faint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -2761,8 +3158,12 @@ private fun TradeOfferDialog(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassButton("拒绝", onClick = onReject, enabled = !busy, modifier = Modifier.weight(1f), height = 48.dp, fontSize = 14.sp, tint = C.Muted)
             GoldButton(
-                if (bySeller) "接受 · 付 ${formatFullMoney(offer.price)}" else "接受 · 收 ${formatFullMoney(offer.price)}",
-                onClick = onAccept, enabled = !busy, modifier = Modifier.weight(1.3f), height = 48.dp, fontSize = 14.sp
+                when {
+                    !bySeller -> "接受 · 收 ${formatFullMoney(offer.price)}"
+                    split.offset > 0 -> "接受 · 现金 ${formatFullMoney(split.cash)} + 抵扣 ${formatFullMoney(split.offset)}"
+                    else -> "接受 · 付 ${formatFullMoney(offer.price)}"
+                },
+                onClick = onAccept, enabled = !busy && (!bySeller || buyerCanPay), modifier = Modifier.weight(1.45f), height = 48.dp, fontSize = 13.sp
             )
         }
     }
@@ -2933,12 +3334,14 @@ private fun OrderRollDialog(
 private fun DebtDialog(
     st: GameState, map: BoardMap, myId: String, debt: DebtInfo, busy: Boolean,
     left: Int, waitingTrade: Boolean, canSellToOther: Boolean,
-    onAction: (GameAction, String) -> Unit, onBankrupt: () -> Unit,
+    onAction: (GameAction, String) -> Unit,
     onAuction: (Int) -> Unit, onSellToPlayer: (Int) -> Unit
 ) {
     val debtor = st.player(debt.debtorId)
     val isDebtor = debt.debtorId == myId
     val need = (debt.amount - (debtor?.cash ?: 0)).coerceAtLeast(0)
+    // 滚动状态提升到弹窗顶层：本弹窗只随外部状态重组，拆楼后滚动位置保持不变，直到手动关闭
+    val debtScroll = rememberScrollState()
 
     if (!isDebtor) {
         WtmDialog(onDismissRequest = {}) {
@@ -2976,12 +3379,12 @@ private fun DebtDialog(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            if (waitingTrade) "已向其他玩家发起出售，等待对方回应（倒计时暂停）。对方同意后自动拆楼返还 50% 造价并过户，货款入账；现金够还债会立刻结清，拒绝则恢复倒计时。"
-            else "拆楼回收造价 50%，卖地给银行按地价原价回收；也可以「拍卖」（起拍价自定、其他玩家竞价）或「售玩家」（自定要价卖给指定玩家）。拍卖 / 等待回应期间 60 秒倒计时暂停；现金凑够后自动付款并继续对局，倒计时结束仍未凑齐则自动变现，仍不足则破产。",
+            if (waitingTrade) "已向其他玩家发起出售，等待对方回应（倒计时暂停）。对方同意后自动拆楼返还 50% 造价并过户，货款入账；向债主售地时成交价优先抵扣欠款，剩余才由现金支付。现金够还债会立刻结清，拒绝则恢复倒计时。"
+            else "拆楼回收造价 50%，卖地给银行按地价原价回收；也可以「拍卖」（起拍价自定、其他玩家竞价）或「售玩家」（自定要价卖给指定玩家；向债主售地时成交价优先抵扣欠款）。拍卖 / 等待回应期间 60 秒倒计时暂停；现金凑够后自动付款并继续对局，倒计时结束仍未凑齐则自动变现，仍不足则破产。",
             color = C.Muted, fontSize = 11.sp, lineHeight = 15.sp
         )
         Spacer(Modifier.height(8.dp))
-        Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(debtScroll), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (mine.isEmpty()) {
                 Text("你已没有可变卖的资产。", color = C.Faint, fontSize = 12.sp)
             }
@@ -3022,16 +3425,10 @@ private fun DebtDialog(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassButton(
-                "放弃并破产", onClick = onBankrupt, enabled = !busy, modifier = Modifier.weight(1f), height = 44.dp, fontSize = 12.5.sp,
-                tint = C.Bad, bg = Color(0xFF2A1622)
-            )
-            GoldButton(
-                "自动变现", onClick = { onAction(GameAction("debtAuto", playerId = myId), "sell") },
-                enabled = !lockActions && mine.isNotEmpty(), modifier = Modifier.weight(1.1f), height = 44.dp, fontSize = 13.sp
-            )
-        }
+        GoldButton(
+            "自动变现", onClick = { onAction(GameAction("debtAuto", playerId = myId), "sell") },
+            enabled = !lockActions && mine.isNotEmpty(), modifier = Modifier.fillMaxWidth(), height = 46.dp, fontSize = 13.5.sp
+        )
     }
 }
 

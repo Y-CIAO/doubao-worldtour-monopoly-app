@@ -17,6 +17,8 @@ data class NetMessage(
     val state: GameState? = null,
     val events: List<GameEvent>? = null,
     val action: GameAction? = null,
+    /** 客户端 hello 携带：玩家选择的棋子颜色下标（0–11）。 */
+    val color: Int? = null,
     val error: String? = null,
     val you: Player? = null,
     val host: String? = null,

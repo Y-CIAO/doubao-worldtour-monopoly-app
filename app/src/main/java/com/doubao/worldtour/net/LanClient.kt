@@ -30,7 +30,8 @@ class LanClient(
     private val port: Int,
     private val token: String,
     private val name: String,
-    private val listener: LanClientListener
+    private val listener: LanClientListener,
+    private val color: Int = 0
 ) {
     private val gson = NetGson
     private val closed = AtomicBoolean(false)
@@ -61,7 +62,7 @@ class LanClient(
                 val w = PrintWriter(BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8)), false)
                 writer = w
                 startWriter()
-                enqueueLine(gson.toJson(NetMessage(type = "hello", token = token, name = name)))
+                enqueueLine(gson.toJson(NetMessage(type = "hello", token = token, name = name, color = color)))
                 startHeartbeat()
 
                 while (!closed.get()) {

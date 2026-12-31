@@ -157,22 +157,29 @@ fun Avatar(colorIndex: Int, isAI: Boolean, size: Dp = 38.dp, dim: Boolean = fals
 }
 
 @Composable
-fun ColorPicker(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun ColorPicker(
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    usedByOthers: Set<Int> = emptySet(),
+    enabled: Boolean = true
+) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PLAYER_COLORS.toList().chunked(6).forEachIndexed { _, row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 row.forEach { argb ->
                     val idx = PLAYER_COLORS.indexOf(argb).toInt()
                     val active = idx == selected
+                    val blocked = !enabled || (idx in usedByOthers && !active)
                     Box(
                         Modifier
                             .size(36.dp)
                             .clip(CircleShape)
                             .border(if (active) 2.5.dp else 0.dp, if (active) Color.White else Color.Transparent, CircleShape)
-                            .clickable { onSelect(idx) }
+                            .clickable(enabled = !blocked) { onSelect(idx) }
                             .padding(5.dp)
                             .clip(CircleShape)
-                            .background(Color(argb))
+                            .background(Color(argb).copy(alpha = if (blocked) 0.20f else 1f))
                     )
                 }
             }

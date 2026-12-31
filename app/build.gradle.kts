@@ -15,8 +15,8 @@ android {
         applicationId = "com.doubao.worldtour"
         minSdk = 24
         targetSdk = 34
-        versionCode = 16
-        versionName = "1.4.6"
+        versionCode = 17
+        versionName = "1.4.7"
     }
     // 公开仓库不包含正式签名密钥。需要打可覆盖旧版的正式升级包时，
     // 在工程根目录自建 keystore.properties（已被 .gitignore 忽略，切勿提交）：

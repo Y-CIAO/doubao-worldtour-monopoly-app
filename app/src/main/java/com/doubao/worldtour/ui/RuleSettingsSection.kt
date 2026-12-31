@@ -135,7 +135,7 @@ fun RuleSettingsSection(
         ) {
             val cap = settings.buildPerVisit.coerceIn(1, 5)
             if (editable) {
-                ChipRow(listOf("每跳 1 级", "每跳 2 级", "每跳 3 级", "不限（默认）"), cap - 1, { idx ->
+                ChipRow(listOf("每跳 1 级", "每跳 2 级", "每跳 3 级", "每跳 4 级", "不限（默认）"), cap - 1, { idx ->
                     onChange(settings.copy(buildPerVisit = idx + 1))
                 })
             } else {

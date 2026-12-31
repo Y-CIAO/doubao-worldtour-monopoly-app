@@ -89,6 +89,25 @@ fun LanMenuScreen(vm: MainViewModel) {
             ) {
                 WtmTextField(name, { name = it }, label = "你的昵称（创建 / 加入房间都用它）", placeholder = "旅行者", modifier = Modifier.fillMaxWidth(), maxLength = 10)
 
+                // 棋子颜色（联机同样可自定义；进房间后还能再改，实时同步给所有人）
+                Column(Modifier.fillMaxWidth().glass(radius = 20.dp).padding(14.dp)) {
+                    SectionTitle("棋子颜色", trailing = "创建 / 加入时带进房间")
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(vm.playerColor, false, size = 34.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("挑一个你喜欢的颜色，房间里所有人都会看到同一个棋子颜色；房间内也可以继续更换。", color = C.Muted, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    ColorPicker(
+                        selected = vm.playerColor,
+                        onSelect = { idx ->
+                            vm.playerColor = idx
+                            vm.saveProfile(name.trim().ifBlank { vm.playerName }, idx)
+                        }
+                    )
+                }
+
                 // 创建房间
                 Column(Modifier.fillMaxWidth().glass(radius = 20.dp).padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -338,6 +357,31 @@ fun LobbyScreen(vm: MainViewModel) {
                     }
                 }
 
+                // 我的棋子颜色（房间内随时可改，同步给房间内所有人）
+                if (me != null) {
+                    Column(Modifier.fillMaxWidth().glass(radius = 20.dp).padding(14.dp)) {
+                        SectionTitle("我的棋子颜色", trailing = "选中即同步给房间内所有人")
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(me.colorIndex, me.isAI, size = 34.dp, dim = !me.connected)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(me.name, color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.height(2.dp))
+                                Text("其他玩家已用的颜色会变暗，不能重复选择", color = C.Faint, fontSize = 11.sp, lineHeight = 15.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        ColorPicker(
+                            selected = me.colorIndex,
+                            onSelect = { idx ->
+                                if (idx != me.colorIndex) vm.submitAction(GameAction("setColor", playerId = vm.myId, value = idx))
+                            },
+                            usedByOthers = players.filter { it.id != me.id }.map { it.colorIndex }.toSet()
+                        )
+                    }
+                }
+
                 // 设置
                 Column(Modifier.fillMaxWidth().glass(radius = 20.dp).padding(14.dp)) {
                     SectionTitle("房间规则", trailing = if (host) "房主可修改，实时同步" else "由房主设置")
@@ -367,6 +411,11 @@ fun LobbyScreen(vm: MainViewModel) {
                 }
 
                 InfoNote("同一 Wi-Fi 下，所有人看到的是同一局游戏：房主设备负责计算和广播，其他人的每次操作都会立刻同步。人齐后由房主点「开始游戏」。")
+
+                LaunchedEffect(me?.colorIndex) {
+                    val c = me?.colorIndex
+                    if (c != null && c != vm.playerColor) vm.saveProfile(vm.playerName, c)
+                }
 
                 if (!host) {
                     Row(

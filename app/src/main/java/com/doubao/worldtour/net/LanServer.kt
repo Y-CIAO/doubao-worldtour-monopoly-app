@@ -74,7 +74,8 @@ class LanServer(
     roomCode: String,
     settings: GameSettings,
     private val listener: LanServerListener,
-    private val discoveryPort: Int = DISCOVERY_PORT
+    private val discoveryPort: Int = DISCOVERY_PORT,
+    hostColor: Int = 0
 ) {
     private val rng = com.doubao.worldtour.game.secureRandom()
     private val lock = Any()
@@ -107,7 +108,7 @@ class LanServer(
     @Volatile
     var state: GameState = Engine.createLobby(
         roomCode = roomCode, hostToken = hostToken, hostName = hostName,
-        settings = settings.copy(debug = false)
+        settings = settings.copy(debug = false), hostColor = hostColor
     )
         private set
 
@@ -236,6 +237,12 @@ class LanServer(
                 if (existing != null) {
                     val s = state.deepCopy()
                     s.player(tk)?.connected = true
+                    // 重连时如果请求的颜色没被其他玩家占用，则同步玩家最新的自定义颜色
+                    val want = hello.color
+                    if (want != null && want in 0 until com.doubao.worldtour.game.PLAYER_COLORS.size &&
+                        s.players.none { it.id != tk && it.colorIndex == want }) {
+                        s.player(tk)?.colorIndex = want
+                    }
                     state = s
                     conn = ClientConn(tk, socket, writer)
                     clients[tk]?.close()
@@ -252,7 +259,7 @@ class LanServer(
                         token = null
                         return
                     }
-                    val added = Engine.addHumanToLobby(state, tk, nm)
+                    val added = Engine.addHumanToLobby(state, tk, nm, hello.color)
                     if (added == null) {
                         conn = ClientConn(tk, socket, writer)
                         conn!!.sendThenClose(NetMessage(type = "error", error = "房间已满（最多 $MAX_PLAYERS 人）"))

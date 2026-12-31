@@ -207,7 +207,20 @@ data class TradeOffer(
     val fromId: String,   // 买家
     val toId: String,     // 地产主人（卖家）
     val price: Int,
-    val bySeller: Boolean = false
+    val bySeller: Boolean = false,
+    /** 买家实际支付的现金部分（v1.4.7：向债主售地时，成交价优先抵扣欠款，剩余才由现金支付）。 */
+    val cashPart: Int = 0,
+    /** 从卖家欠买家的待结清欠款中抵扣的金额。 */
+    val offsetPart: Int = 0
+)
+
+/** 玩家间地产交易的金额拆分：先抵扣欠款，再由买家现金支付。 */
+data class SaleBreakdown(
+    val price: Int,
+    val offset: Int,
+    val cash: Int,
+    val remainingDebt: Int,
+    val canOffsetDebt: Boolean = false
 )
 
 data class Owned(

@@ -228,7 +228,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val srv = LanServer(
             hostToken = playerToken, hostName = playerName, roomCode = code,
-            settings = settings.copy(debug = false), listener = listener
+            settings = settings.copy(debug = false), listener = listener,
+            hostColor = playerColor
         )
         if (!srv.start()) {
             resetAndHome()
@@ -331,7 +332,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        val c = LanClient(target.host, target.port, playerToken, playerName, listener)
+        val c = LanClient(target.host, target.port, playerToken, playerName, listener, playerColor)
         client = c
         c.connect()
         viewModelScope.launch {

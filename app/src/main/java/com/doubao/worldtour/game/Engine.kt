@@ -123,13 +123,14 @@ object Engine {
         roomCode: String,
         hostToken: String,
         hostName: String,
-        settings: GameSettings = GameSettings(debug = false)
+        settings: GameSettings = GameSettings(debug = false),
+        hostColor: Int = 0
     ): GameState {
         val st = sanitizeSettings(settings).copy(debug = settings.debug)
         val map = MapRegistry.byId(st.mapId)
         val host = Player(
             id = hostToken, name = hostName.trim().ifBlank { "房主" }.take(10),
-            colorIndex = 0, isHost = true, connected = true, cash = st.startCash
+            colorIndex = hostColor.coerceIn(0, PLAYER_COLORS.lastIndex), isHost = true, connected = true, cash = st.startCash
         )
         return GameState(
             phase = "lobby", mapId = map.id, roomCode = roomCode, hostToken = hostToken,
@@ -138,13 +139,14 @@ object Engine {
         ).also { it.addLog("房间已创建，等待玩家加入", "info") }
     }
 
-    fun addHumanToLobby(state: GameState, token: String, name: String): GameState? {
+    fun addHumanToLobby(state: GameState, token: String, name: String, requestedColor: Int? = null): GameState? {
         if (state.phase != "lobby") return null
         if (state.players.any { it.id == token }) return state
         if (state.players.size >= MAX_PLAYERS) return null
         val s = state.deepCopy()
         val used = s.players.map { it.colorIndex }.toSet()
-        val color = (0 until PLAYER_COLORS.size).firstOrNull { it !in used } ?: 0
+        val want = requestedColor?.takeIf { it in 0 until PLAYER_COLORS.size && it !in used }
+        val color = want ?: (0 until PLAYER_COLORS.size).firstOrNull { it !in used } ?: 0
         s.players.add(
             Player(
                 id = token, name = name.trim().ifBlank { "旅行者" }.take(10), colorIndex = color,
@@ -188,6 +190,17 @@ object Engine {
                 s.players.remove(target)
                 s.seq++
                 s.addLog("电脑玩家「${target.name}」离开房间", "info")
+            }
+            "setColor" -> {
+                val target = s.players.firstOrNull { it.id == actor }
+                    ?: return ActionResult(error = "你已不在房间中")
+                val idx = action.value ?: return ActionResult(error = "请选择棋子颜色")
+                if (idx !in 0 until PLAYER_COLORS.size) return ActionResult(error = "颜色不存在")
+                if (s.players.any { it.id != target.id && it.colorIndex == idx }) {
+                    return ActionResult(error = "这个颜色已被其他玩家选择")
+                }
+                target.colorIndex = idx
+                s.seq++
             }
             "updateSettings" -> {
                 if (actor != s.hostToken) return ActionResult(error = "只有房主可以修改设置")
@@ -653,9 +666,19 @@ object Engine {
                 if (buyer.bankrupt) return ActionResult(error = "对方已破产")
                 val price = action.value ?: return ActionResult(error = "请填写要价")
                 if (price <= 0) return ActionResult(error = "要价必须大于 0")
-                if (buyer.cash < price) return ActionResult(error = "${buyer.name} 现金不足，付不起 ¥$price")
-                s.pendingTrade = TradeOffer(tile = tileIdx, fromId = buyer.id, toId = p.id, price = price, bySeller = true)
-                s.addLog("${p.name} 向 ${buyer.name} 出售「${t.name}」，要价 ¥$price", "info", p.id)
+                val split = saleBreakdown(s, sellerId = p.id, buyerId = buyer.id, price = price)
+                if (split.cash > buyer.cash) {
+                    return ActionResult(error = if (split.offset > 0) "${buyer.name} 现金 ¥${buyer.cash} + 可抵扣欠款 ¥${split.offset}，付不起 ¥$price" else "${buyer.name} 现金不足，付不起 ¥$price")
+                }
+                s.pendingTrade = TradeOffer(
+                    tile = tileIdx, fromId = buyer.id, toId = p.id, price = price, bySeller = true,
+                    cashPart = split.cash, offsetPart = split.offset
+                )
+                s.addLog(
+                    if (split.offset > 0) "${p.name} 向 ${buyer.name} 出售「${t.name}」，要价 ¥$price（现金 ¥${split.cash} + 抵扣欠款 ¥${split.offset}）"
+                    else "${p.name} 向 ${buyer.name} 出售「${t.name}」，要价 ¥$price",
+                    "info", p.id
+                )
                 events += GameEvent(type = "saleOffer", playerId = p.id, targetId = buyer.id, tile = tileIdx, amount = price)
             }
             "respondTrade" -> {
@@ -810,6 +833,28 @@ object Engine {
         }
     }
 
+    /**
+     * 向其他玩家售地的金额拆分（v1.4.7）：
+     * 仅当卖家正处于欠款筹钱阶段，且买家就是该笔欠款的收款人（债主）时，
+     * 成交价 **优先抵扣欠款**，抵扣后剩余部分才由买家现金支付。
+     * 无欠款关系时 offset = 0，全部由买家现金支付。
+     */
+    fun saleBreakdown(s: GameState, sellerId: String, buyerId: String, price: Int): SaleBreakdown {
+        val safePrice = price.coerceAtLeast(0)
+        val d = s.pendingDebt
+        val canOffset = s.phase == "awaitingDebt" && d != null && d.debtorId == sellerId &&
+            d.kind == "player" && d.payeeId == buyerId && d.amount > 0
+        if (!canOffset) return SaleBreakdown(safePrice, 0, safePrice, 0, false)
+        val offset = minOf(safePrice, d!!.amount)
+        return SaleBreakdown(
+            price = safePrice,
+            offset = offset,
+            cash = safePrice - offset,
+            remainingDebt = (d.amount - offset).coerceAtLeast(0),
+            canOffsetDebt = true
+        )
+    }
+
     internal fun tradeEstimate(s: GameState, map: BoardMap, tileIdx: Int): Int {
         val t = map.tile(tileIdx)
         val g = map.group(t.groupId)
@@ -823,7 +868,13 @@ object Engine {
         val seller = s.players.firstOrNull { it.id == offer.toId }
         val t = map.tile(offer.tile)
         val stillOwned = s.owned.getOrNull(offer.tile)?.owner == seller?.id
-        if (!accept || buyer == null || seller == null || buyer.bankrupt || seller.bankrupt || buyer.cash < offer.price || !stillOwned) {
+        val split = if (offer.bySeller && seller != null && buyer != null) {
+            saleBreakdown(s, seller.id, buyer.id, offer.price)
+        } else {
+            SaleBreakdown(offer.price, 0, offer.price, 0, false)
+        }
+        val canAfford = buyer != null && buyer.cash >= split.cash
+        if (!accept || buyer == null || seller == null || buyer.bankrupt || seller.bankrupt || !canAfford || !stillOwned) {
             s.pendingTrade = null
             if (offer.bySeller) {
                 s.addLog("${buyer?.name ?: "买家"} 婉拒了出售「${t.name}」¥${offer.price}", "info", offer.fromId)
@@ -834,10 +885,13 @@ object Engine {
             }
             return
         }
-        doAcceptTrade(s, offer, buyer, seller, t, map, events)
+        doAcceptTrade(s, offer, buyer, seller, t, map, events, split)
     }
 
-    private fun doAcceptTrade(s: GameState, offer: TradeOffer, buyer: Player, seller: Player, t: TileDef, map: BoardMap, events: MutableList<GameEvent>) {
+    private fun doAcceptTrade(
+        s: GameState, offer: TradeOffer, buyer: Player, seller: Player, t: TileDef,
+        map: BoardMap, events: MutableList<GameEvent>, split: SaleBreakdown
+    ) {
         val o = s.owned[offer.tile]
         val g = map.group(t.groupId)
         // 同意后先自动拆完该地所有房屋（按造价 50% 返给卖家），再完成交易
@@ -849,18 +903,37 @@ object Engine {
             events += GameEvent(type = "sellBuilding", playerId = seller.id, tile = offer.tile, houses = o.houses, amount = refund, reason = "trade")
             events += GameEvent(type = "money", playerId = seller.id, delta = refund, tile = offer.tile, reason = "交易前拆除建筑")
         }
-        buyer.cash -= offer.price
-        seller.cash += offer.price
+        buyer.cash -= split.cash
+        seller.cash += split.cash
+        // v1.4.7：成交价优先抵扣卖家欠买家的欠款
+        if (split.offset > 0) {
+            val d = s.pendingDebt
+            if (d != null && d.debtorId == seller.id && d.payeeId == buyer.id && d.kind == "player") {
+                val left = (d.amount - split.offset).coerceAtLeast(0)
+                s.pendingDebt = d.copy(amount = left)
+                events += GameEvent(
+                    type = "debtOffset", playerId = seller.id, targetId = buyer.id, tile = offer.tile,
+                    amount = split.offset, value = left, reason = "售地抵扣欠款"
+                )
+                s.addLog("「${t.name}」成交价 ¥${offer.price}：优先抵扣欠款 ¥${split.offset}，买家现金支付 ¥${split.cash}", "info", seller.id)
+            }
+        }
         o.owner = buyer.id
         o.houses = 0
-        events += GameEvent(type = "money", playerId = buyer.id, delta = -offer.price, tile = offer.tile, reason = "购买 ${t.name}")
-        events += GameEvent(type = "money", playerId = seller.id, delta = offer.price, tile = offer.tile, reason = "出售 ${t.name}")
+        if (split.cash > 0) {
+            events += GameEvent(type = "money", playerId = buyer.id, delta = -split.cash, tile = offer.tile, reason = "购买 ${t.name}")
+            events += GameEvent(type = "money", playerId = seller.id, delta = split.cash, tile = offer.tile, reason = "出售 ${t.name}")
+        }
         events += GameEvent(type = "tradeDone", playerId = buyer.id, targetId = seller.id, tile = offer.tile, amount = offer.price, value = offer.price)
-        s.addLog("🤝 ${seller.name} 同意出售「${t.name}」给 ${buyer.name}，成交价 ¥${offer.price}", "gold", buyer.id)
+        s.addLog(
+            if (split.offset > 0) "🤝 ${seller.name} 将「${t.name}」卖给 ${buyer.name}，成交价 ¥${offer.price}（抵扣欠款 ¥${split.offset} + 现金 ¥${split.cash}）"
+            else "🤝 ${seller.name} 同意出售「${t.name}」给 ${buyer.name}，成交价 ¥${offer.price}",
+            "gold", buyer.id
+        )
         s.pendingTrade = null
     }
 
-    /** AI 或已破产的地产主人自动回应求购（报价 ≥ 估值 × 1.1 即同意）。 */
+    /** AI 或已破产的地产主人自动回应求购（报价 ≥ 估值 × 1.1 即同意）；AI 买家按「抵扣欠款后现金足够」判断。 */
     private fun autoResolveTrade(s: GameState, map: BoardMap, events: MutableList<GameEvent>) {
         val offer = s.pendingTrade ?: return
         val owner = s.players.firstOrNull { it.id == offer.toId } ?: run { s.pendingTrade = null; return }
@@ -870,9 +943,11 @@ object Engine {
         val responder = if (offer.bySeller) buyer else owner
         if (!responder.isAI) return
         val est = tradeEstimate(s, map, offer.tile)
+        val split = if (offer.bySeller) saleBreakdown(s, owner.id, buyer.id, offer.price)
+        else SaleBreakdown(offer.price, 0, offer.price, 0, false)
         val accept = if (offer.bySeller) {
-            // AI 买家：要价不超过估值且付得起就接受
-            buyer.cash >= offer.price && offer.price <= est
+            // AI 买家：要价不超过估值，且抵扣欠款后的现金部分付得起
+            buyer.cash >= split.cash && offer.price <= est
         } else {
             // AI 卖家：出价 ≥ 估值 × 1.1 即同意
             offer.price * 10 >= est * 11
@@ -889,6 +964,12 @@ object Engine {
         if (pIdx < 0) { s.pendingDebt = null; return }
         val p = s.players[pIdx]
         if (p.bankrupt) { s.pendingDebt = null; return }
+        if (d.amount <= 0) {
+            s.pendingDebt = null
+            s.phase = "awaitingRoll"
+            finishTurn(s, pIdx, map, events, d.extraRoll)
+            return
+        }
         if (p.cash < d.amount) {
             // 已经没有任何可拆可卖的地产，仍不够还债 → 自动破产
             val hasAssets = s.owned.any { it.owner == p.id }
@@ -1740,16 +1821,23 @@ object Engine {
     // ---------------------------------------------------------------- 查询与 AI
 
     fun computeRent(state: GameState, tileIndex: Int): Int {
+        val o = state.owned.getOrNull(tileIndex) ?: return 0
+        return computeRentAt(state, tileIndex, o.houses)
+    }
+
+    /** 指定城市在指定建筑等级下的过路费（按当前归属地区集齐情况计算，可用于展示「建房后可收过路费」）。 */
+    fun computeRentAt(state: GameState, tileIndex: Int, houses: Int): Int {
         val map = state.map()
         val t = map.tileIndexOrNull(tileIndex) ?: return 0
         if (t.type != "property") return 0
         val o = state.owned.getOrNull(t.index) ?: return 0
         val owner = o.owner ?: return 0
+        val safeHouses = houses.coerceIn(0, MAX_HOUSES)
         val base = t.baseRent.coerceAtLeast(1)
         val groupTiles = map.groupTiles[t.groupId] ?: emptyList()
         val ownsAll = groupTiles.isNotEmpty() && groupTiles.all { state.owned.getOrNull(it)?.owner == owner }
-        val regionBonus = regionBonusFor(state, o.houses, ownsAll)
-        val houseMult = rentMultFor(state, o.houses)
+        val regionBonus = regionBonusFor(state, safeHouses, ownsAll)
+        val houseMult = rentMultFor(state, safeHouses)
         return base * houseMult * regionBonus
     }
 
